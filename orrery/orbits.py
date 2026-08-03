@@ -29,8 +29,18 @@ DISTANCE_EXPONENT = 0.5
 
 # Points per orbit ring. Every sample is rotated and projected on every
 # frame, so this is the single biggest lever on frame cost: 8 planets x
-# 48 points = 384 transforms/frame. Drop to 24 if iSH feels sluggish.
-ORBIT_SAMPLES = 48
+# 32 points = 256 transforms/frame.
+#
+# Measured on iSH at 80x24, complete frames (transform + curses draw +
+# refresh) against the 40ms budget FRAME_INTERVAL_MS allows:
+#
+#     16 samples   12.0 ms      32 samples   15.8 ms
+#     24 samples   15.4 ms      48 samples   21.3 ms
+#
+# 32 keeps the rings visually continuous on the inner orbits while
+# leaving well over half the frame budget spare on a slower device.
+# Drop to 16 if it still feels sluggish; --orbit-samples sets it per run.
+ORBIT_SAMPLES = 32
 
 
 def orbital_angle(period_days: float, epoch_longitude_deg: float, t_days: float) -> float:

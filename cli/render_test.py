@@ -10,6 +10,7 @@ from __future__ import annotations
 import curses
 import math
 import unittest
+from collections import Counter
 
 from cli.render import (
     DEFAULT_DAYS_PER_SECOND,
@@ -23,6 +24,14 @@ from cli.render import (
     parse_args,
 )
 from orrery.bodies import PLANETS
+from orrery.camera import (
+    DEFAULT_FOCAL_LENGTH,
+    camera_trig,
+    disc_flatten,
+    fit_scale,
+    project,
+    rotate_point,
+)
 
 WIDTH = 80
 HEIGHT = 24
@@ -173,13 +182,78 @@ class CollectTest(unittest.TestCase):
                         self.assertGreaterEqual(column, 0)
                         self.assertLess(column + len(text), WIDTH + 1)
 
-    def test_items_come_back_sorted_farthest_first(self):
-        """Painter's algorithm: the draw order is descending depth."""
+    def test_the_inlined_trail_transform_matches_the_library(self):
+        """collect() inlines rotate_point + project for speed on iSH.
+
+        This is the guard against the two copies drifting apart: recompute
+        every trail point through the library functions and require the
+        exact same cells, at several camera angles and terminal sizes.
+
+        Trails are isolated by differencing a trails-on frame against a
+        trails-off one rather than by matching on the glyph -- Mercury
+        draws with the same character as a trail dot.
+        """
+        view = make_view(show_labels=False, trail_samples=24)
+        for width, height in ((80, 24), (40, 12), (200, 50)):
+            for azimuth, elevation in ((0.0, 0.55), (1.3, 0.0), (4.2, 1.2),
+                                       (2.0, -0.9), (0.0, MAX_ELEVATION)):
+                view.azimuth, view.elevation = azimuth, elevation
+                plot_height = height - HEADER_ROWS - FOOTER_ROWS
+                scale = (
+                    fit_scale(view.max_radius, width, plot_height,
+                              flatten=disc_flatten(elevation))
+                    / view.headroom
+                    * view.zoom
+                )
+                trig = camera_trig(azimuth, elevation)
+                expected = Counter()
+                for ring in view.rings:
+                    for point in ring:
+                        right, depth, up = rotate_point(*point, trig)
+                        placed = project(right, depth, up, width, plot_height,
+                                         scale, DEFAULT_FOCAL_LENGTH)
+                        if placed is None:
+                            continue
+                        column, row, _ = placed
+                        column, row = round(column), round(row)
+                        if 0 <= column < width and 0 <= row < plot_height:
+                            expected[(depth, column, row + HEADER_ROWS)] += 1
+
+                view.show_trails = False
+                without = Counter(
+                    (d, c, r) for d, c, r, _, _ in view.collect(width, height)[0]
+                )
+                view.show_trails = True
+                with_trails = Counter(
+                    (d, c, r) for d, c, r, _, _ in view.collect(width, height)[0]
+                )
+                with self.subTest(size=(width, height), azimuth=azimuth,
+                                  elevation=elevation):
+                    self.assertEqual(with_trails - without, expected)
+
+    def test_each_layer_is_sorted_farthest_first(self):
+        """Painter's algorithm, within the trail layer and the body layer."""
         view = make_view(elevation=0.4)
         items, labels = view.collect(WIDTH, HEIGHT)
-        for group in (items, labels):
-            depths = [depth for depth, _, _, _, _ in group]
+        bodies = len(PLANETS) + 1
+        trail_depths = [depth for depth, _, _, _, _ in items[:-bodies]]
+        body_depths = [depth for depth, _, _, _, _ in items[-bodies:]]
+        label_depths = [depth for depth, _, _, _, _ in labels]
+        for depths in (trail_depths, body_depths, label_depths):
             self.assertEqual(depths, sorted(depths, reverse=True))
+
+    def test_bodies_are_drawn_after_every_trail(self):
+        """Regression: a dim ring dot a hair nearer used to erase Jupiter."""
+        view = make_view(show_trails=True, show_labels=False, elevation=0.4)
+        items, _ = view.collect(WIDTH, HEIGHT)
+        bodies = len(PLANETS) + 1
+        drawn_last = {(c, r) for _, c, r, _, _ in items[-bodies:]}
+        # Every body occupies a cell that nothing later overwrites.
+        self.assertEqual(len(items[-bodies:]), bodies)
+        for index, (_, column, row, _, _) in enumerate(items):
+            if index < len(items) - bodies:
+                continue
+            self.assertIn((column, row), drawn_last)
 
     def test_trails_can_be_turned_off(self):
         view = make_view(show_trails=True, show_labels=False)
@@ -268,6 +342,23 @@ class CollectTest(unittest.TestCase):
         items, labels = view.collect(WIDTH, HEIGHT)
         for _, _, _, text, _ in items + labels:
             text.encode("ascii")  # raises if a Unicode glyph leaked through
+
+
+class GlyphTest(unittest.TestCase):
+    def test_no_planet_shares_the_trail_glyph(self):
+        """Regression: Mercury drew as '.', indistinguishable from its ring."""
+        for ascii_only in (False, True):
+            view = make_view(ascii_only=ascii_only)
+            with self.subTest(ascii_only=ascii_only):
+                self.assertNotIn(view.trail_glyph, view.glyphs)
+                self.assertNotEqual(view.sun_glyph, view.trail_glyph)
+
+    def test_every_planet_has_a_single_cell_glyph(self):
+        for ascii_only in (False, True):
+            view = make_view(ascii_only=ascii_only)
+            for glyph in view.glyphs:
+                with self.subTest(ascii_only=ascii_only, glyph=glyph):
+                    self.assertEqual(len(glyph), 1)
 
 
 class ArgumentTest(unittest.TestCase):

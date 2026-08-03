@@ -30,7 +30,9 @@ import traceback
 
 from orrery.bodies import PLANETS, SUN_ASCII_GLYPH, SUN_COLOR, SUN_GLYPH
 from orrery.camera import (
+    CHAR_ASPECT,
     DEFAULT_FOCAL_LENGTH,
+    NEAR_PLANE_EPSILON,
     camera_trig,
     disc_flatten,
     fit_scale,
@@ -52,8 +54,8 @@ from orrery.orbits import ORBIT_SAMPLES, display_position, orbit_ring, system_ra
 FRAME_INTERVAL_MS = 40
 
 # Points per orbit ring. The dominant per-frame cost: every sample is
-# rotated, projected, and clipped on every frame. 48 x 8 planets = 384
-# transforms; halve it before touching anything else.
+# rotated, projected, and clipped on every frame. Halve it before
+# touching anything else -- see the measurements in orrery/orbits.py.
 TRAIL_SAMPLES = ORBIT_SAMPLES
 
 # Simulated days per real second at speed multiplier 1.0. Earth's year
@@ -150,6 +152,11 @@ class Orrery:
 
         # Filled per frame with (depth, column, row, glyph, attributes).
         self._items: list[tuple[float, int, int, str, int]] = []
+        # The Sun and planets, depth-sorted among themselves and appended
+        # after the trails. Trails are a backdrop, not scene geometry you
+        # can hide behind: sorting them together let a dim ring dot that
+        # happened to be a fraction nearer erase Jupiter for a frame.
+        self._bodies: list[tuple[float, int, int, str, int]] = []
         # Name tags, kept out of `_items` so the depth pass cannot punch
         # holes in them: a label spans many columns but sorts as a single
         # point, so any nearer trail dot crossing it used to overwrite a
@@ -240,16 +247,18 @@ class Orrery:
         list[tuple[float, int, int, str, int]],
         list[tuple[float, int, int, str, int]],
     ]:
-        """Build the frame's draw lists: (geometry, labels), farthest-first.
+        """Build the frame's draw lists: (geometry, labels), in draw order.
 
-        Trails, the Sun, and planets go into one list so the depth sort is
-        a true painter's pass over everything in the scene: a ring segment
-        that is genuinely nearer than a planet does occlude it. Labels are
-        screen annotations rather than scene geometry, so they come back
-        separately and are drawn on top.
+        Geometry comes back as three layers concatenated: orbit trails
+        farthest-first, then the Sun and planets farthest-first, so a
+        nearer planet occludes a farther one but no planet is ever erased
+        by a faint ring dot. Labels are screen annotations rather than
+        scene geometry, so they come back separately and are drawn last.
         """
         items = self._items
         items.clear()
+        bodies = self._bodies
+        bodies.clear()
         labels = self._labels
         labels.clear()
 
@@ -275,27 +284,47 @@ class Orrery:
         rotate = rotate_point
         project_point = project
         append = items.append
+        add_body = bodies.append
         focal = DEFAULT_FOCAL_LENGTH
         sim_days = self.sim_days
 
         if self.show_trails:
             trail_glyph = self.trail_glyph
             trail_attributes = self.attributes_for("white", curses.A_DIM)
+            # This is rotate_point + project inlined, and it is the only
+            # place in the program that duplicates them. Trail points are
+            # ~95% of the frame's transforms, and on iSH the call overhead
+            # and the two intermediate tuples cost more than the
+            # arithmetic; `test_the_inlined_trail_transform_matches_the_library`
+            # pins this to camera.py so the two cannot drift.
+            sin_az, cos_az, sin_el, cos_el = trig
+            center_column = (width - 1) * 0.5
+            center_row = (plot_height - 1) * 0.5
+            column_scale = scale * CHAR_ASPECT
+            round_ = round
             for ring in self.rings:
                 for x, y, z in ring:
-                    right, depth, up = rotate(x, y, z, trig)
-                    placed = project_point(
-                        right, depth, up, width, plot_height, scale, focal
-                    )
-                    if placed is None:
+                    planar = x * sin_az + y * cos_az
+                    depth = planar * cos_el - z * sin_el
+                    denominator = focal + depth
+                    if denominator <= NEAR_PLANE_EPSILON:
                         continue
-                    column, row, _ = placed
-                    column = round(column)
-                    row = round(row)
-                    if 0 <= column < width and 0 <= row < plot_height:
-                        append(
-                            (depth, column, row + row_offset, trail_glyph, trail_attributes)
-                        )
+                    foreshortening = focal / denominator
+                    column = round_(
+                        center_column
+                        + (x * cos_az - y * sin_az) * column_scale * foreshortening
+                    )
+                    if column < 0 or column >= width:
+                        continue
+                    row = round_(
+                        center_row
+                        - (planar * sin_el + z * cos_el) * scale * foreshortening
+                    )
+                    if row < 0 or row >= plot_height:
+                        continue
+                    append(
+                        (depth, column, row + row_offset, trail_glyph, trail_attributes)
+                    )
 
         # The Sun sits at the origin, so it needs no orbital elements.
         right, depth, up = rotate(0.0, 0.0, 0.0, trig)
@@ -305,7 +334,7 @@ class Orrery:
             column = round(column)
             row = round(row)
             if 0 <= column < width and 0 <= row < plot_height:
-                append(
+                add_body(
                     (
                         depth,
                         column,
@@ -335,7 +364,7 @@ class Orrery:
                 continue
             attributes = self.attributes_for(planet.color, curses.A_BOLD)
             screen_row = row + row_offset
-            append((depth, column, screen_row, self.glyphs[index], attributes))
+            add_body((depth, column, screen_row, self.glyphs[index], attributes))
             if label_room and column + 2 + len(planet.name) < width:
                 labels.append(
                     (
@@ -347,8 +376,11 @@ class Orrery:
                     )
                 )
 
-        # Farthest first, so nearer bodies overwrite what is behind them.
+        # Farthest first within each layer, so a nearer body overwrites
+        # what is behind it, and the bodies layer overwrites the trails.
         items.sort(reverse=True)
+        bodies.sort(reverse=True)
+        items.extend(bodies)
         labels.sort(reverse=True)
         if len(labels) > 1:
             _cull_overlapping(labels)

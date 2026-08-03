@@ -49,8 +49,9 @@ orrery/               pure simulation logic — no curses, fully unit-testable
   orbits_test.py        unittest coverage for the orbital math
   camera_test.py        unittest coverage for rotation/projection
 cli/                  terminal front end — the only package that imports curses
-  BUILD.lirk            //cli:cli (library), deps on //orrery:orrery
+  BUILD.lirk            //cli:cli (library), //cli:cli_test (test)
   render.py             curses render/input loop, argument parsing
+  render_test.py        headless tests for the state machine and frame assembly
 ```
 
 The split is the point: **`orrery/` never imports `curses`**, so all the
@@ -81,8 +82,17 @@ lirk test //...       # run the math tests
   axis multiplied by `CHAR_ASPECT` (2.0) because terminal cells are about twice
   as tall as they are wide — without it every circular orbit renders as an
   ellipse squashed horizontally.
-- **Depth sort** collects trails, the Sun, and planets into one list sorted
-  farthest-first, so nearer bodies overwrite what is behind them.
+- **Depth sort** is a painter's pass in three layers: orbit trails
+  farthest-first, then the Sun and planets farthest-first, then labels. A nearer
+  planet occludes a farther one, but no planet is ever erased by a faint ring
+  dot, and a label — which spans many columns while sorting as a single point —
+  can't be punched full of holes by trails crossing it. Labels that would
+  collide are dropped, nearest planet keeping the space.
+- **Fitting** treats the system as the disc it nearly is rather than a sphere:
+  seen from 32° up it is barely half as tall as it is wide, so fitting it round
+  would waste most of the terminal. The scale is then divided by a perspective
+  headroom factor so the near edge of Neptune's orbit stays on screen at every
+  camera angle.
 
 ## Performance knobs
 
@@ -91,14 +101,25 @@ natively. The constants worth tuning, in the order to reach for them:
 
 | Constant | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `ORBIT_SAMPLES` | `orrery/orbits.py` | 48 | Points per orbit ring; the dominant per-frame cost (8 planets x 48 = 384 transforms). Halve it first. Also settable with `--orbit-samples`. |
+| `ORBIT_SAMPLES` | `orrery/orbits.py` | 32 | Points per orbit ring; the dominant per-frame cost (8 planets x 32 = 256 transforms). Halve it first. Also settable with `--orbit-samples`. |
 | `FRAME_INTERVAL_MS` | `cli/render.py` | 40 | Frame pacing *and* the curses input timeout, so it also bounds input latency. 30ms is smoother, 50ms is cheaper. |
 | `DEFAULT_DAYS_PER_SECOND` | `cli/render.py` | 20 | Simulated days per real second at x1. Also settable with `--days-per-second`. |
 | `DISTANCE_EXPONENT` | `orrery/orbits.py` | 0.5 | Radial compression; 1.0 is true scale. |
 | `DEFAULT_FOCAL_LENGTH` | `orrery/camera.py` | 30 | Larger is flatter/more orthographic; smaller exaggerates depth. |
 
+Measured on iSH at 80x24, complete frames (transform + curses draw + refresh)
+against the 40ms budget `FRAME_INTERVAL_MS` allows:
+
+| `--orbit-samples` | 16 | 24 | 32 (default) | 48 |
+| --- | --- | --- | --- | --- |
+| ms/frame | 12.0 | 15.4 | 15.8 | 21.3 |
+
 Beyond the constants, the loop avoids per-frame allocation: orbit rings are
 sampled once at startup and only re-rotated, the draw list is cleared and
 refilled rather than rebuilt, the camera's trig terms are computed once per
 frame instead of once per point, and the loop is paced by curses' own input
-timeout so there is no separate sleep.
+timeout so there is no separate sleep. The trail loop additionally inlines
+`rotate_point` and `project` — trail points are ~95% of the frame's transforms,
+and the call overhead plus two intermediate tuples per point cost more than the
+arithmetic. It is the one place the math is duplicated, and a test pins it to
+`camera.py` so the copies cannot drift.

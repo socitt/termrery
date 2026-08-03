@@ -34,7 +34,9 @@ SUN_ASCII_GLYPH = "*"
 SUN_COLOR = "yellow"
 
 PLANETS = (
-    Body("Mercury", 0.38710, 87.969, 7.005, 252.251, "·", ".", "white"),
+    # Mercury's glyph must not be the middle dot the orbit trails use, or
+    # the planet vanishes into its own ring; same for its ASCII fallback.
+    Body("Mercury", 0.38710, 87.969, 7.005, 252.251, "•", "o", "white"),
     Body("Venus", 0.72333, 224.701, 3.395, 181.980, "○", "o", "yellow"),
     Body("Earth", 1.00000, 365.256, 0.000, 100.464, "●", "O", "cyan"),
     Body("Mars", 1.52371, 686.980, 1.850, 355.453, "●", "O", "red"),
