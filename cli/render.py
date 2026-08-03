@@ -32,6 +32,7 @@ from orrery.bodies import PLANETS, SUN_ASCII_GLYPH, SUN_COLOR, SUN_GLYPH
 from orrery.camera import (
     DEFAULT_FOCAL_LENGTH,
     camera_trig,
+    disc_flatten,
     fit_scale,
     perspective_headroom,
     project,
@@ -149,6 +150,11 @@ class Orrery:
 
         # Filled per frame with (depth, column, row, glyph, attributes).
         self._items: list[tuple[float, int, int, str, int]] = []
+        # Name tags, kept out of `_items` so the depth pass cannot punch
+        # holes in them: a label spans many columns but sorts as a single
+        # point, so any nearer trail dot crossing it used to overwrite a
+        # character mid-word. They are drawn after, nearest last.
+        self._labels: list[tuple[float, int, int, str, int]] = []
 
         self.pairs: dict[str, int] = {}
 
@@ -228,15 +234,24 @@ class Orrery:
         pair = self.pairs.get(color)
         return (curses.color_pair(pair) if pair else 0) | extra
 
-    def collect(self, width: int, height: int) -> list[tuple[float, int, int, str, int]]:
-        """Build the frame's draw list, farthest-first after the sort.
+    def collect(
+        self, width: int, height: int
+    ) -> tuple[
+        list[tuple[float, int, int, str, int]],
+        list[tuple[float, int, int, str, int]],
+    ]:
+        """Build the frame's draw lists: (geometry, labels), farthest-first.
 
-        Trails and planets go into one list so the depth sort is a true
-        painter's pass over everything on screen: a ring segment that is
-        genuinely nearer than a planet does occlude it.
+        Trails, the Sun, and planets go into one list so the depth sort is
+        a true painter's pass over everything in the scene: a ring segment
+        that is genuinely nearer than a planet does occlude it. Labels are
+        screen annotations rather than scene geometry, so they come back
+        separately and are drawn on top.
         """
         items = self._items
         items.clear()
+        labels = self._labels
+        labels.clear()
 
         plot_height = height - HEADER_ROWS - FOOTER_ROWS
         row_offset = HEADER_ROWS
@@ -245,7 +260,12 @@ class Orrery:
         # whatever has swung toward the viewer, so the outermost orbit
         # stays on screen at every camera angle instead of only edge-on.
         scale = (
-            fit_scale(self.max_radius, width, plot_height)
+            fit_scale(
+                self.max_radius,
+                width,
+                plot_height,
+                flatten=disc_flatten(self.elevation),
+            )
             / self.headroom
             * self.zoom
         )
@@ -317,7 +337,7 @@ class Orrery:
             screen_row = row + row_offset
             append((depth, column, screen_row, self.glyphs[index], attributes))
             if label_room and column + 2 + len(planet.name) < width:
-                append(
+                labels.append(
                     (
                         depth,
                         column + 2,
@@ -329,7 +349,35 @@ class Orrery:
 
         # Farthest first, so nearer bodies overwrite what is behind them.
         items.sort(reverse=True)
-        return items
+        labels.sort(reverse=True)
+        if len(labels) > 1:
+            _cull_overlapping(labels)
+        return items, labels
+
+
+def _cull_overlapping(labels: list[tuple[float, int, int, str, int]]) -> None:
+    """Drop labels that would collide, nearest planet keeping the space.
+
+    The inner system is only a few characters wide at fit scale, so
+    Venus, Mercury, and Mars otherwise overprint into one unreadable run
+    of letters. Modifies `labels` in place, preserving its farthest-first
+    draw order.
+
+    Allocating here is fine: there are at most eight labels against the
+    hundreds of trail points that dominate the frame, and the whole pass
+    is skipped when labels are off.
+    """
+    claimed: set[tuple[int, int]] = set()
+    kept = []
+    for entry in reversed(labels):  # Nearest first, so it wins the space.
+        _, column, row, text, _ = entry
+        # One cell of padding each side, so neighbours do not read as one word.
+        cells = [(row, span) for span in range(column - 1, column + len(text) + 1)]
+        if claimed.isdisjoint(cells):
+            claimed.update(cells)
+            kept.append(entry)
+    kept.reverse()
+    labels[:] = kept
 
 
 def _put(stdscr, row: int, column: int, text: str, attributes: int = 0) -> None:
@@ -414,7 +462,10 @@ def run(stdscr, view: Orrery) -> None:
         if width < MIN_WIDTH or height < MIN_HEIGHT:
             _put(stdscr, 0, 0, f"need {MIN_WIDTH}x{MIN_HEIGHT}"[: max(width - 1, 0)])
         else:
-            for _, column, row, text, attributes in view.collect(width, height):
+            items, labels = view.collect(width, height)
+            for _, column, row, text, attributes in items:
+                _put(stdscr, row, column, text, attributes)
+            for _, column, row, text, attributes in labels:
                 _put(stdscr, row, column, text, attributes)
             _draw_hud(stdscr, view, width, height)
         stdscr.refresh()

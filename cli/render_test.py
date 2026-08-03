@@ -19,6 +19,7 @@ from cli.render import (
     MAX_SPEED,
     MIN_SPEED,
     Orrery,
+    _cull_overlapping,
     parse_args,
 )
 from orrery.bodies import PLANETS
@@ -165,61 +166,107 @@ class CollectTest(unittest.TestCase):
                 view.elevation = elevation
                 view.sim_days = sim_days
                 with self.subTest(elevation=elevation, sim_days=sim_days):
-                    for _, column, row, _, _ in view.collect(WIDTH, HEIGHT):
+                    items, labels = view.collect(WIDTH, HEIGHT)
+                    for _, column, row, text, _ in items + labels:
                         self.assertGreaterEqual(row, HEADER_ROWS)
                         self.assertLess(row, HEIGHT - FOOTER_ROWS)
                         self.assertGreaterEqual(column, 0)
-                        self.assertLess(column, WIDTH)
+                        self.assertLess(column + len(text), WIDTH + 1)
 
     def test_items_come_back_sorted_farthest_first(self):
         """Painter's algorithm: the draw order is descending depth."""
         view = make_view(elevation=0.4)
-        depths = [depth for depth, _, _, _, _ in view.collect(WIDTH, HEIGHT)]
-        self.assertEqual(depths, sorted(depths, reverse=True))
+        items, labels = view.collect(WIDTH, HEIGHT)
+        for group in (items, labels):
+            depths = [depth for depth, _, _, _, _ in group]
+            self.assertEqual(depths, sorted(depths, reverse=True))
 
     def test_trails_can_be_turned_off(self):
         view = make_view(show_trails=True, show_labels=False)
-        with_trails = len(view.collect(WIDTH, HEIGHT))
+        with_trails = len(view.collect(WIDTH, HEIGHT)[0])
         view.show_trails = False
-        without_trails = len(view.collect(WIDTH, HEIGHT))
+        without_trails = len(view.collect(WIDTH, HEIGHT)[0])
         self.assertLess(without_trails, with_trails)
 
     def test_labels_can_be_turned_off(self):
         view = make_view(show_trails=False, show_labels=True)
-        labelled = len(view.collect(WIDTH, HEIGHT))
+        self.assertTrue(view.collect(WIDTH, HEIGHT)[1])
         view.show_labels = False
-        self.assertLess(len(view.collect(WIDTH, HEIGHT)), labelled)
+        self.assertFalse(view.collect(WIDTH, HEIGHT)[1])
+
+    def test_crowded_labels_are_culled_rather_than_overprinted(self):
+        """Regression: Venus/Mercury/Mars ran together as "VenuMercuryars"."""
+        view = make_view(show_trails=False, show_labels=True, elevation=0.55)
+        _, labels = view.collect(WIDTH, HEIGHT)
+        occupied = set()
+        for _, column, row, text, _ in labels:
+            cells = {(row, span) for span in range(column, column + len(text))}
+            self.assertTrue(occupied.isdisjoint(cells), f"{text} overlaps a label")
+            occupied |= cells
+
+    def test_culling_keeps_the_nearer_label(self):
+        view = make_view(show_labels=True)
+        labels = [
+            (5.0, 10, 4, "Far", 0),
+            (-5.0, 12, 4, "Near", 0),
+        ]
+        _cull_overlapping(labels)
+        self.assertEqual([text for _, _, _, text, _ in labels], ["Near"])
+
+    def test_culling_leaves_separated_labels_alone(self):
+        labels = [(5.0, 10, 4, "Far", 0), (-5.0, 40, 9, "Near", 0)]
+        _cull_overlapping(labels)
+        self.assertEqual(len(labels), 2)
+
+    def test_labels_are_kept_out_of_the_depth_pass(self):
+        """Regression: a nearer trail dot used to overwrite letters mid-word."""
+        view = make_view(show_trails=True, show_labels=True)
+        items, labels = view.collect(WIDTH, HEIGHT)
+        self.assertTrue(labels)
+        for _, _, _, text, _ in items:
+            self.assertEqual(len(text), 1)
+        self.assertTrue(
+            {text for _, _, _, text, _ in labels}
+            <= {planet.name for planet in PLANETS}
+        )
 
     def test_the_draw_list_is_reused_not_reallocated(self):
         """Per-frame allocation is the thing to avoid on an emulated CPU."""
         view = make_view()
-        first = view.collect(WIDTH, HEIGHT)
+        first_items, first_labels = view.collect(WIDTH, HEIGHT)
         view.sim_days = 500.0
-        self.assertIs(view.collect(WIDTH, HEIGHT), first)
+        again_items, again_labels = view.collect(WIDTH, HEIGHT)
+        self.assertIs(again_items, first_items)
+        self.assertIs(again_labels, first_labels)
 
     def test_planets_move_between_frames(self):
         view = make_view(show_trails=False, show_labels=False, auto_rotate=False)
-        before = [(c, r) for _, c, r, _, _ in view.collect(WIDTH, HEIGHT)]
+        before = [(c, r) for _, c, r, _, _ in view.collect(WIDTH, HEIGHT)[0]]
         view.advance(5.0)
-        after = [(c, r) for _, c, r, _, _ in view.collect(WIDTH, HEIGHT)]
+        after = [(c, r) for _, c, r, _, _ in view.collect(WIDTH, HEIGHT)[0]]
         self.assertNotEqual(before, after)
 
-    def test_the_whole_system_fits_a_small_terminal(self):
-        """Perspective headroom earns its keep: nothing is clipped away."""
-        view = make_view(show_labels=False, elevation=0.6)
-        for width, height in ((24, 8), (40, 12), (80, 24), (200, 50)):
-            with self.subTest(size=(width, height)):
-                glyphs = {
-                    text
-                    for _, _, _, text, _ in view.collect(width, height)
-                    if len(text) == 1
-                }
-                # Every planet glyph plus the Sun survives clipping.
-                self.assertIn(view.sun_glyph, glyphs)
+    def test_no_planet_is_ever_clipped_off_screen(self):
+        """Perspective headroom and the disc fit earn their keep together.
+
+        Clipping is silent -- a projected point outside the frame is just
+        dropped -- so the guard is that all eight planets plus the Sun
+        make it into the draw list at every size and camera angle.
+        """
+        view = make_view(show_labels=False, show_trails=False)
+        expected = len(PLANETS) + 1
+        for width, height in ((24, 8), (40, 12), (80, 24), (200, 50), (30, 40)):
+            for elevation in (0.0, 0.3, 0.55, 1.0, MAX_ELEVATION, -0.8):
+                for azimuth in (0.0, 1.3, 4.2):
+                    view.elevation, view.azimuth = elevation, azimuth
+                    with self.subTest(size=(width, height), elevation=elevation):
+                        items, _ = view.collect(width, height)
+                        self.assertEqual(len(items), expected)
 
     def test_ascii_mode_emits_only_ascii(self):
         view = make_view(ascii_only=True)
-        for _, _, _, text, _ in view.collect(WIDTH, HEIGHT):
+        items, labels = view.collect(WIDTH, HEIGHT)
+        for _, _, _, text, _ in items + labels:
             text.encode("ascii")  # raises if a Unicode glyph leaked through
 
 

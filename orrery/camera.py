@@ -92,18 +92,37 @@ def fit_scale(
     height: int,
     margin: int = 2,
     aspect: float = CHAR_ASPECT,
+    flatten: float = 1.0,
 ) -> float:
     """Display units -> character rows, chosen so the outermost orbit fits.
 
     Whichever screen axis is tighter wins. The horizontal budget is
     divided by `aspect` because each world unit already spends `aspect`
     columns there.
+
+    `flatten` is the fraction of `max_radius` the system actually spans
+    vertically. The planets form a disc, not a sphere: seen from 30
+    degrees up it is only half as tall as it is wide, and fitting it as
+    if it were round wastes most of the screen. 1.0 is the round,
+    conservative fit; `disc_flatten` computes the useful value.
     """
     half_rows = max((height - 1) * 0.5 - margin, 1.0)
     half_columns = max(((width - 1) * 0.5 - margin) / aspect, 1.0)
     if max_radius <= 0.0:
         return 1.0
-    return min(half_rows, half_columns) / max_radius
+    vertical_extent = max(max_radius * flatten, 1e-9)
+    return min(half_rows / vertical_extent, half_columns / max_radius)
+
+
+def disc_flatten(elevation: float, floor: float = 0.15) -> float:
+    """How tall a flat, face-on-at-the-pole disc looks at `elevation`.
+
+    sin(elevation), except clamped up by `floor` so an edge-on camera --
+    where the true extent is only the planets' inclination out of the
+    ecliptic -- does not divide the fit by nearly zero and blow the
+    system up to a few enormous glyphs.
+    """
+    return max(abs(math.sin(elevation)), floor)
 
 
 def perspective_headroom(
