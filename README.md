@@ -65,6 +65,9 @@ lirk build //...      # validate every target
 lirk test //...       # run the math tests
 ```
 
+[docs/lirk-notes.md](docs/lirk-notes.md) records how the build is declared,
+what lirk caught for us, and feedback on the tool.
+
 ## How it works
 
 - **Orbits** are circles of radius *a* tilted by the body's inclination —
