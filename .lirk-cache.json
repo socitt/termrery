@@ -1,0 +1,10 @@
+{
+  "build://cli:cli": "9686369f310f464b4e2228ab7b7963cfdd845a43a37099776c39d8dfc6dba612",
+  "build://cli:cli_test": "e42cab6b4fc3054f7f2bb2cd364613ed6187ea13f295988211f4ff8542fb64e7",
+  "build://orrery:orrery": "a980e3cd233d84b4c2e86d2f434e4e8f8e999bb2c95e164cbcde6eed0f9e9415",
+  "build://orrery:orrery_test": "52912cd8402ad70bad9de2b97fb7e4d2e2d813f64c6a3f065d0df060e618e1fb",
+  "test://cli:cli": "9686369f310f464b4e2228ab7b7963cfdd845a43a37099776c39d8dfc6dba612",
+  "test://cli:cli_test": "e42cab6b4fc3054f7f2bb2cd364613ed6187ea13f295988211f4ff8542fb64e7",
+  "test://orrery:orrery": "a980e3cd233d84b4c2e86d2f434e4e8f8e999bb2c95e164cbcde6eed0f9e9415",
+  "test://orrery:orrery_test": "52912cd8402ad70bad9de2b97fb7e4d2e2d813f64c6a3f065d0df060e618e1fb"
+}

@@ -10,6 +10,7 @@ from orrery.camera import (
     DEFAULT_FOCAL_LENGTH,
     camera_trig,
     fit_scale,
+    perspective_headroom,
     project,
     rotate_point,
 )
@@ -151,6 +152,38 @@ class FitScaleTest(unittest.TestCase):
     def test_degenerate_inputs_do_not_explode(self):
         self.assertGreater(fit_scale(0.0, WIDTH, HEIGHT), 0.0)
         self.assertGreater(fit_scale(1.0, 1, 1), 0.0)
+
+
+class PerspectiveHeadroomTest(unittest.TestCase):
+    def test_headroom_is_never_shrinking(self):
+        """It divides the scale, so below 1.0 it would magnify instead."""
+        for radius in (0.0, 1.0, 5.5, 29.0, 30.0, 1e6):
+            with self.subTest(radius=radius):
+                self.assertGreaterEqual(perspective_headroom(radius), 1.0)
+
+    def test_a_bigger_system_needs_more_headroom(self):
+        self.assertGreater(perspective_headroom(10.0), perspective_headroom(2.0))
+
+    def test_headroom_keeps_the_near_edge_on_screen(self):
+        """The point of the whole function: fit the sphere, not just the disc.
+
+        The nearest point of a system of radius `max_radius` is magnified
+        by focal/(focal - max_radius); dividing the fitted scale by that
+        must bring it back inside the frame at any camera angle.
+        """
+        max_radius = 5.5
+        scale = fit_scale(max_radius, WIDTH, HEIGHT) / perspective_headroom(max_radius)
+        for elevation in (0.0, 0.4, 0.9, math.pi / 2 - 0.01):
+            trig = camera_trig(0.3, elevation)
+            for point in orbit_ring(max_radius**2, 0.0, samples=64):
+                column, row, _ = project(
+                    *rotate_point(*point, trig), WIDTH, HEIGHT, scale
+                )
+                with self.subTest(elevation=elevation):
+                    self.assertGreaterEqual(round(column), 0)
+                    self.assertLess(round(column), WIDTH)
+                    self.assertGreaterEqual(round(row), 0)
+                    self.assertLess(round(row), HEIGHT)
 
 
 if __name__ == "__main__":

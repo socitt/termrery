@@ -1,0 +1,16 @@
+# Terminal front end. The only package that imports curses.
+
+[[target]]
+name = "cli"
+type = "library"
+srcs = [
+    "__init__.py",
+    "render.py",
+]
+deps = ["//orrery:orrery"]
+
+[[target]]
+name = "cli_test"
+type = "test"
+srcs = ["render_test.py"]
+deps = [":cli"]

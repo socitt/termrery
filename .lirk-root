@@ -1,0 +1,3 @@
+# lirk repo root marker.
+# Empty config: everything under this directory is in scope, except
+# dot-prefixed directories, which lirk skips on its own.
