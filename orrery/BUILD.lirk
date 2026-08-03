@@ -1,0 +1,20 @@
+# Pure simulation logic -- no curses, so it is unit-testable headlessly.
+
+[[target]]
+name = "orrery"
+type = "library"
+srcs = [
+    "__init__.py",
+    "bodies.py",
+    "camera.py",
+    "orbits.py",
+]
+
+[[target]]
+name = "orrery_test"
+type = "test"
+srcs = [
+    "camera_test.py",
+    "orbits_test.py",
+]
+deps = [":orrery"]
